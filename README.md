@@ -20,13 +20,14 @@ npm run build && npm start   # terminal 2: app on http://localhost:3000
 PostgREST must be at `.local/postgrest/postgrest.exe`. It is already there on the machine this was built on. Elsewhere, download
 it from https://github.com/PostgREST/postgrest/releases or point `POSTGREST` at it.
 
-To try it with two people, open a normal window and an incognito window and sign in with two different numbers.
-**Local development mode sends no SMS**: the code is shown on the verification screen.
+To try it with two people, open a normal window and an incognito window and create two accounts.
+Sign-in is a username and password. There is no email or SMS, so a forgotten password is reset by you with the command below.
 
 | Command | What it does |
 | --- | --- |
 | `npm run stack:reset` | Deletes all local data and starts fresh |
-| `node tools/make-admin.mjs +91…` | Gives a registered number access to `/admin` |
+| `node tools/make-admin.mjs <username>` | Gives an account access to `/admin` |
+| `node tools/reset-password.mjs <username>` | Sets a new random password, signs out that person's devices and turns off their PIN |
 | `npm run lint`, `npm run typecheck` | Static checks |
 | `npm run test:db` | Backend and permission tests (stack must be running) |
 | `npm run test:e2e` | Browser tests in Chrome (stack and app must be running). Add suites after `node tests/e2e/run.mjs`: `chat media social call` |
@@ -35,11 +36,11 @@ To try it with two people, open a normal window and an incognito window and sign
 
 1. Create a Supabase project. The migrations turn on `pg_cron`, which deletes expired messages and statuses every minute.
 2. Apply the database: `npx supabase link`, then `npx supabase db push`.
-3. Authentication → Providers → Phone: turn on and add an SMS provider (Twilio, MessageBird, Vonage…). Set OTP expiry to 300 seconds, and turn on CAPTCHA and rate limits.
+3. Authentication → Providers → Email: keep it on and turn **off** “Confirm email” (usernames map to `<username>@users.nsapp.invalid`, which cannot receive mail). Check the sign-in rate limits.
 4. Realtime → Settings: turn **off** “Allow public access”, so only private channels work.
 5. Deploy `apps/web` to any Node host (for example Vercel, root directory `apps/web`) with the variables in `.env.example`. HTTPS is required for calls, notifications and installing.
 6. For calls on strict networks run a TURN server (coturn, `use-auth-secret`) and set `TURN_URLS` and `TURN_SECRET`.
-7. Sign up once, then `DATABASE_URL=… node tools/make-admin.mjs +91…` to make yourself an administrator.
+7. Sign up once, then `DATABASE_URL=… node tools/make-admin.mjs <username>` to make yourself an administrator.
 8. Have the template Terms and Privacy text in `components/Legal.tsx` reviewed and replaced.
 
 ## Where things are

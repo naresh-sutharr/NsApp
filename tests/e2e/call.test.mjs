@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { APP, befriend, launch, openChat, signIn, shot, sql } from './kit.mjs';
+import { APP, cleanup, befriend, launch, openChat, signIn, shot, sql } from './kit.mjs';
 let browser, a, b;
 before(async () => { browser = await launch(); [a, b] = await Promise.all([signIn(browser, 'Kavya'), signIn(browser, 'Rohan')]); await befriend(a, b); await openChat(a, b); });
-after(async () => { await browser?.close(); });
+after(async () => { await browser?.close(); await cleanup(); });
 const flowing = (p) => p.page.waitForFunction(() => { const v = [...document.querySelectorAll('[role=dialog] video')].filter((x) => !x.muted && x.srcObject); return v.length > 0 && v.every((x) => x.currentTime > 0.5 && x.srcObject.getTracks().every((t) => t.readyState === 'live' && !t.muted)); }, null, { timeout: 20_000 }).catch(async (e) => { console.log(p.name, await p.page.evaluate(() => JSON.stringify([...document.querySelectorAll('[role=dialog] video')].map((v) => [v.muted, v.currentTime, v.readyState, v.paused, v.srcObject?.getTracks().map((t) => [t.kind, t.readyState, t.muted])])))); throw e; });
 test('video call carries live media both ways, then ends for both', async () => {
   await a.page.getByRole('button', { name: 'Video call' }).click(); await b.page.getByRole('button', { name: 'Accept' }).waitFor(); await shot(b.page, 'desktop-incoming-call'); await b.page.getByRole('button', { name: 'Accept' }).click();

@@ -1,7 +1,7 @@
 // LOCAL DEVELOPMENT ONLY — a small Supabase-compatible stack that needs neither Docker nor an account.
 // Real PostgreSQL + real PostgREST; auth, storage and realtime endpoints are minimal stand-ins below.
 import { spawn, execFileSync } from 'node:child_process';
-import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import http from 'node:http';
@@ -46,6 +46,9 @@ const conn = { host: '127.0.0.1', port: PGPORT, user: 'postgres', database: 'pos
 const db = new pg.Pool({ ...conn, max: 6 });
 const q = (s, p) => db.query(s, p).then((r) => r.rows);
 if (!(await q(`select 1 from pg_namespace where nspname = 'auth'`)).length) await q(readFileSync(path.join(import.meta.dirname, 'bootstrap.sql'), 'utf8'));
+// Databases made before username sign-in get the newer columns here.
+await q(`alter table auth.users add column if not exists email text unique, add column if not exists encrypted_password text,
+  add column if not exists login_failures int not null default 0, add column if not exists login_locked_until timestamptz; drop table if exists auth.local_otps`);
 const migrations = path.join(root, 'supabase/migrations');
 for (const f of readdirSync(migrations).sort()) {
   if ((await q('select 1 from local_migrations where name = $1', [f])).length) continue;
@@ -84,36 +87,37 @@ const json = (res, code, body) => { res.writeHead(code, { ...cors, 'content-type
 const fail = (res, code, error_code, msg) => json(res, code, { code, error_code, msg, message: msg });
 const bearer = (req) => verify((req.headers.authorization ?? '').replace(/^Bearer /i, ''));
 const body = async (req) => { let s = ''; for await (const c of req) s += c; return s ? JSON.parse(s) : {}; };
-const digits = (p) => String(p ?? '').replace(/\D/g, '');
 
-const userJson = (u) => ({ id: u.id, aud: 'authenticated', role: 'authenticated', phone: u.phone, app_metadata: { provider: 'phone' }, user_metadata: {}, created_at: u.created_at });
+const userJson = (u) => ({ id: u.id, aud: 'authenticated', role: 'authenticated', email: u.email, app_metadata: { provider: 'email' }, user_metadata: {}, created_at: u.created_at });
 async function session(user, sid) {
   const token = randomBytes(24).toString('base64url'), exp = Math.floor(Date.now() / 1000) + 3600;
   await q('insert into auth.refresh_tokens (token, session_id) values ($1, $2)', [token, sid]);
   return { access_token: sign({ sub: user.id, role: 'authenticated', aud: 'authenticated', session_id: sid, exp }), token_type: 'bearer', expires_in: 3600, expires_at: exp, refresh_token: token, user: userJson(user) };
 }
-async function sendOtp(res, phone) {
-  if (!/^\d{7,15}$/.test(phone)) { fail(res, 422, 'validation_failed', 'Invalid phone number'); return false; }
-  const ok = await q(`insert into auth.local_otps (phone, code) values ($1, $2) on conflict (phone) do update set code = excluded.code, sent_at = now(), attempts = 0
-    where local_otps.sent_at < now() - interval '30 seconds' returning 1`, [phone, String(randomInt(0, 1e6)).padStart(6, '0')]);
-  if (!ok.length) { fail(res, 429, 'over_sms_send_rate_limit', 'Please wait before requesting another code'); return false; }
-  console.log(`[local dev] a verification code was issued for …${phone.slice(-4)}`); return true;
+const badPassword = (res, p) => typeof p !== 'string' || p.length < 6 || Buffer.byteLength(p) > 72 ? (fail(res, 422, 'weak_password', 'Password should be 6 to 72 characters'), true) : false;
+async function signedIn(req, user) {
+  const [{ id }] = await q('insert into auth.sessions (user_id, user_agent) values ($1, $2) returning id', [user.id, req.headers['user-agent'] ?? '']);
+  return session(user, id);
 }
 async function auth(req, res, url) {
   const route = `${req.method} ${url.pathname.slice('/auth/v1'.length)}`;
-  if (route === 'POST /otp') { if (await sendOtp(res, digits((await body(req)).phone))) json(res, 200, {}); return; }
-  if (route === 'POST /verify') {
-    const b = await body(req), phone = digits(b.phone);
-    const [o] = await q(`update auth.local_otps set attempts = attempts + 1 where phone = $1 and sent_at > now() - interval '5 minutes' and attempts < 5 returning code`, [phone]);
-    if (!o || o.code !== String(b.token)) return fail(res, 403, 'otp_expired', 'Token has expired or is invalid');
-    await q('delete from auth.local_otps where phone = $1', [phone]);
-    let user, sid;
-    if (b.type === 'phone_change') {
-      [user] = await q('update auth.users set phone = phone_change, phone_change = null where phone_change = $1 returning *', [phone]);
-      if (!user) return fail(res, 403, 'otp_expired', 'Token has expired or is invalid');
-    } else [user] = await q('insert into auth.users (phone) values ($1) on conflict (phone) do update set phone = excluded.phone returning *', [phone]);
-    [{ id: sid }] = await q('insert into auth.sessions (user_id, user_agent) values ($1, $2) returning id', [user.id, req.headers['user-agent'] ?? '']);
-    return json(res, 200, await session(user, sid));
+  if (route === 'POST /signup') {
+    const b = await body(req), email = String(b.email ?? '').toLowerCase();
+    if (!/^[a-z0-9_]+(\.[a-z0-9_]+)*@[a-z0-9.-]+$/.test(email)) return fail(res, 400, 'validation_failed', 'Unable to validate email address: invalid format');
+    if (badPassword(res, b.password)) return;
+    const [user] = await q(`insert into auth.users (email, encrypted_password) values ($1, extensions.crypt($2, extensions.gen_salt('bf', 10))) on conflict do nothing returning *`, [email, b.password]);
+    return user ? json(res, 200, await signedIn(req, user)) : fail(res, 422, 'user_already_exists', 'User already registered');
+  }
+  if (route === 'POST /token' && url.searchParams.get('grant_type') === 'password') {
+    const b = await body(req), email = String(b.email ?? '').toLowerCase();
+    const [user] = await q(`select *, login_locked_until > now() as locked, encrypted_password = extensions.crypt($2, encrypted_password) as good from auth.users where email = $1`, [email, String(b.password ?? '')]);
+    if (user?.locked) return fail(res, 429, 'over_request_rate_limit', 'Too many attempts');
+    if (!user?.good) { // ten wrong passwords lock the account for 15 minutes
+      if (user) await q(`update auth.users set login_failures = (login_failures + 1) % 10, login_locked_until = case when login_failures >= 9 then now() + interval '15 minutes' end where id = $1`, [user.id]);
+      return fail(res, 400, 'invalid_credentials', 'Invalid login credentials');
+    }
+    await q('update auth.users set login_failures = 0, login_locked_until = null where id = $1', [user.id]);
+    return json(res, 200, await signedIn(req, user));
   }
   if (route === 'POST /token') {
     const b = await body(req);
@@ -128,10 +132,9 @@ async function auth(req, res, url) {
   if (!u) return fail(res, 403, 'session_not_found', 'Session not found');
   if (route === 'GET /user') return json(res, 200, userJson(u));
   if (route === 'PUT /user') {
-    const phone = digits((await body(req)).phone);
-    if ((await q('select 1 from auth.users where phone = $1', [phone])).length) return fail(res, 422, 'phone_exists', 'That number is already registered');
-    if (!(await sendOtp(res, phone))) return;
-    await q('update auth.users set phone_change = $2 where id = $1', [u.id, phone]); return json(res, 200, userJson(u));
+    const { password } = await body(req); if (badPassword(res, password)) return;
+    await q(`update auth.users set encrypted_password = extensions.crypt($2, extensions.gen_salt('bf', 10)) where id = $1`, [u.id, password]);
+    await q('delete from auth.sessions where user_id = $1 and id <> $2', [u.id, c.session_id]); return json(res, 200, userJson(u));
   }
   if (route === 'POST /logout') {
     const scope = url.searchParams.get('scope') ?? 'global';
@@ -209,10 +212,6 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname.startsWith('/auth/v1/')) return await auth(req, res, url);
     if (url.pathname.startsWith('/storage/v1/object/')) return await storage(req, res, url);
-    if (url.pathname === '/dev/otp') { // the "SMS inbox" of local development mode
-      const [o] = await q('select code from auth.local_otps where phone = $1', [digits(url.searchParams.get('phone'))]);
-      return json(res, 200, { code: o?.code ?? null });
-    }
     json(res, 200, { name: 'NsApp local stack' });
   } catch (e) { console.error(req.method, url.pathname, e.message); if (!res.headersSent) fail(res, 500, 'unexpected', e.message); }
 });

@@ -14,4 +14,3 @@ export function stamp(d: string) {
 export const when = (d: string) => `${dayDiff(new Date(d)) === 0 ? t('Today') : stamp(d)}, ${time(d)}`;
 export const clock = (s: number) => { const n = Math.max(0, Math.floor(s)), h = Math.floor(n / 3600); return `${h ? `${h}:` : ''}${String(Math.floor((n % 3600) / 60)).padStart(h ? 2 : 1, '0')}:${String(n % 60).padStart(2, '0')}`; };
 export const bytes = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`);
-export const phoneFmt = (p: string) => `+${p.replace(/\D/g, '')}`.replace(/^\+91(\d{5})(\d{5})$/, '+91 $1 $2');

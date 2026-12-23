@@ -10,7 +10,7 @@ export interface Prefs {
   last_seen_vis: Vis; avatar_vis: Vis; about_vis: Vis; group_add: 'everyone' | 'contacts'; read_receipts: boolean;
   status_vis: 'contacts' | 'except' | 'only'; status_list: string[]; default_disappearing: number; settings: Settings;
 }
-export interface Contact { id: string; name: string | null; phone: string | null; favorite: boolean }
+export interface Contact { id: string; name: string | null; favorite: boolean }
 export type Kind = 'text' | 'image' | 'video' | 'audio' | 'voice' | 'document' | 'sticker' | 'gif' | 'contact' | 'location' | 'live_location' | 'poll' | 'system';
 export interface Media { path?: string; mime: string; size: number; name?: string; w?: number; h?: number; duration?: number; thumb?: string; wave?: number[] }
 export interface Meta {

@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { APP, bubble, launch, PHONE, register, say, shot, sql } from './kit.mjs';
+import { APP, bubble, cleanup, launch, PHONE, register, say, shot, sql } from './kit.mjs';
 
 let browser, a, b;
-before(async () => { browser = await launch(); [a, b] = await Promise.all([register(browser, 'Asha Patel'), register(browser, 'Bharat Shah', { viewport: PHONE, dark: true })]); });
-after(async () => { await browser?.close(); });
+before(async () => { browser = await launch(); [a, b] = await Promise.all([register(browser, 'Asha Patel'), register(browser, 'Bharat Shah', { viewport: PHONE, dark: true, shot: 'phone-signup-dark' })]); });
+after(async () => { await browser?.close(); await cleanup(); });
 
-test('add a contact by phone number and exchange messages in real time', async () => {
-  await a.page.goto(`${APP}/new`); await a.page.getByRole('button', { name: 'New contact' }).click();
-  await a.page.getByRole('dialog').getByRole('textbox', { name: /^Name/ }).fill('Bharat Shah'); await a.page.getByRole('dialog').getByRole('textbox', { name: /^Phone/ }).fill(b.phone.slice(2)); await a.page.getByRole('button', { name: 'Save' }).click();
+test('find someone by username and exchange messages in real time', async () => {
+  await a.page.goto(`${APP}/new`); await a.page.getByLabel('Search by username or name').fill(b.username.slice(0, 10)); const hit = a.page.getByRole('button', { name: new RegExp(`Bharat Shah.*@${b.username}`) }); await hit.waitFor(); await shot(a.page, 'desktop-find-people'); await hit.click(); await a.page.getByRole('textbox', { name: 'Type a message' }).waitFor();
+  await a.page.goto(`${APP}/new`); await a.page.getByRole('button', { name: 'New contact' }).click(); const d = a.page.getByRole('dialog'); await d.getByLabel(/^Username/).fill('t_no_such_person'); await d.getByRole('button', { name: 'Save' }).click(); await d.getByText('was not found').waitFor();
+  await d.getByLabel(/^Username/).fill(b.username); await d.getByRole('button', { name: 'Save' }).click(); await a.page.getByRole('textbox', { name: 'Type a message' }).waitFor();
   await say(a, 'Hello Bharat! Kem cho? 👋'); await bubble(a, 'Kem cho').getByLabel('Delivered').waitFor();
   const row = b.page.getByRole('button', { name: /Asha Patel/ }); await row.waitFor(); await row.getByLabel(/1 unread/).waitFor(); await shot(b.page, 'phone-list-dark');
   await row.click(); await bubble(b, 'Kem cho').waitFor(); await bubble(a, 'Kem cho').getByLabel('Read').waitFor();

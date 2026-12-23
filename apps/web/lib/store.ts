@@ -12,7 +12,7 @@ export interface Thread { list: Msg[]; more: boolean; loaded: boolean; error?: b
 interface Outgoing { id: string; conv: string; kind: Kind; body: string; media?: Media; file?: File; meta?: Meta; reply?: Msg['reply']; mentions?: string[]; once?: boolean; at: string; failed?: string }
 export interface State {
   phase: 'loading' | 'signedout' | 'pin' | 'profile' | 'suspended' | 'ready';
-  me: Profile | null; prefs: Prefs; phone: string; sessionId: string; twoStep: boolean; isAdmin: boolean; announcements: { id: string; body: string }[];
+  me: Profile | null; prefs: Prefs; sessionId: string; twoStep: boolean; isAdmin: boolean; announcements: { id: string; body: string }[];
   convs: Record<string, Conv>; convsLoaded: boolean; threads: Record<string, Thread>; people: Record<string, Person>; contacts: Record<string, Contact>; blocked: string[];
   typing: Record<string, Record<string, { state: string; until: number }>>; drafts: Record<string, string>;
   statuses: Status[]; mutedStatus: string[]; channels: Channel[] | null; channelTick: Record<string, number>; communities: Community[] | null; calls: Call[] | null;
@@ -20,7 +20,7 @@ export interface State {
 }
 const NO_PREFS: Prefs = { last_seen_vis: 'everyone', avatar_vis: 'everyone', about_vis: 'everyone', group_add: 'everyone', read_receipts: true, status_vis: 'contacts', status_list: [], default_disappearing: 0, settings: {} };
 const blank = {
-  me: null, prefs: NO_PREFS, phone: '', sessionId: '', twoStep: false, isAdmin: false, announcements: [], convs: {}, convsLoaded: false, threads: {}, people: {}, contacts: {}, blocked: [], typing: {}, drafts: {},
+  me: null, prefs: NO_PREFS, sessionId: '', twoStep: false, isAdmin: false, announcements: [], convs: {}, convsLoaded: false, threads: {}, people: {}, contacts: {}, blocked: [], typing: {}, drafts: {},
   statuses: [], mutedStatus: [], channels: null, channelTick: {}, communities: null, calls: null, open: null, unlocked: false, appLocked: false,
 } satisfies Partial<State>;
 export const useApp = create<State>(() => ({ phase: 'loading', online: true, connected: false, toasts: [], ...blank }));
@@ -56,7 +56,7 @@ function snapshot() {
   snapTimer = setTimeout(() => {
     const s = get(); if (s.phase !== 'ready') return;
     const threads = Object.fromEntries(Object.entries(s.threads).map(([k, v]) => [k, { ...v, list: v.list.filter((m) => !m.state).slice(-60), more: true }]));
-    void kvSet('snapshot', { me: s.me, prefs: s.prefs, phone: s.phone, convs: s.convs, people: s.people, contacts: s.contacts, blocked: s.blocked, threads, twoStep: s.twoStep });
+    void kvSet('snapshot', { me: s.me, prefs: s.prefs, convs: s.convs, people: s.people, contacts: s.contacts, blocked: s.blocked, threads, twoStep: s.twoStep });
   }, 800);
 }
 
@@ -288,7 +288,7 @@ export function systemText(s: State, m: Msg) {
 }
 
 // ───────────── Session ─────────────
-interface Boot { pin_required: boolean; session_id: string; phone: string; two_step: boolean; is_admin: boolean; profile: (Profile & { suspended_at: string | null }) | null; prefs: Prefs | null; announcements: State['announcements'] }
+interface Boot { pin_required: boolean; session_id: string; two_step: boolean; is_admin: boolean; profile: (Profile & { suspended_at: string | null }) | null; prefs: Prefs | null; announcements: State['announcements'] }
 export const LOCK = 'nsapp-applock';
 export async function boot() {
   const { data } = await sb.auth.getSession();
@@ -301,9 +301,9 @@ export async function boot() {
   try {
     const b = await rpc<Boot>('bootstrap');
     if (b.pin_required) { set({ phase: 'pin' }); return; }
-    if (!b.profile) { set({ phase: 'profile', phone: b.phone }); return; }
+    if (!b.profile) { set({ phase: 'profile' }); return; }
     if (b.profile.suspended_at) { set({ phase: 'suspended' }); return; }
-    set((s) => ({ phase: 'ready', me: b.profile, prefs: b.prefs ?? NO_PREFS, phone: b.phone, sessionId: b.session_id, twoStep: b.two_step, isAdmin: b.is_admin, announcements: b.announcements,
+    set((s) => ({ phase: 'ready', me: b.profile, prefs: b.prefs ?? NO_PREFS, sessionId: b.session_id, twoStep: b.two_step, isAdmin: b.is_admin, announcements: b.announcements,
       drafts: JSON.parse(localStorage.getItem(DRAFTS) ?? '{}'), appLocked: s.phase === 'loading' ? !!localStorage.getItem(LOCK) : s.appLocked }));
     applyLook(); connect(); loadCalls().then(() => get().calls?.forEach((c) => !c.ended_at && callHooks.call?.(c))).catch(() => undefined);
   } catch (e) { if (!(e instanceof ApiError && e.network)) return; if (get().phase === 'loading') { toast(e.message); setTimeout(() => void boot(), 4000); } else setTimeout(() => void boot(), 8000); }

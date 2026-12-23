@@ -1,47 +1,48 @@
 'use client';
-import { Check, Contact as Book, QrCode, Share2, UserPlus, UserRound, UsersRound } from 'lucide-react';
+import { Check, QrCode, Share2, UserPlus, UserRound, UsersRound } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
-import { countries } from '@/lib/countries';
-import { phoneFmt } from '@/lib/format';
-import { lang, t } from '@/lib/i18n';
+import { t } from '@/lib/i18n';
 import { squareAvatar, upload } from '@/lib/media';
 import { back, go } from '@/lib/nav';
 import { attempt, loadCommunities, loadContacts, needPeople, nameOf, openDirect, photoOf, refreshConv, titleOf, toast, useApp } from '@/lib/store';
-import { rpc } from '@/lib/supabase';
+import { cleanUsername, rpc } from '@/lib/supabase';
 import type { Person } from '@/lib/types';
 import { Avatar, Btn, Empty, Field, Head, Label, Modal, PhotoPicker, Row, SearchBox, Skeleton, Spinner } from './ui';
 
 export async function share(url: string, text: string) { try { if (navigator.share && matchMedia('(pointer: coarse)').matches) await navigator.share({ text, url }); else { await navigator.clipboard.writeText(url); toast('Link copied'); } } catch { /* dismissed */ } }
-export const useContactList = (q = '') => { const s = useApp(); return useMemo(() => Object.values(s.contacts).filter((c) => !s.blocked.includes(c.id)).map((c) => ({ ...c, label: nameOf(s, c.id), about: s.people[c.id]?.about, path: s.people[c.id]?.avatar_path ?? null })).filter((c) => c.label.toLowerCase().includes(q.toLowerCase()) || (c.phone && q && c.phone.includes(q.replace(/\D/g, '') || '-'))).sort((a, b) => Number(b.favorite) - Number(a.favorite) || a.label.localeCompare(b.label)), [s, q]); };
+export const useContactList = (q = '') => { const s = useApp(); return useMemo(() => Object.values(s.contacts).filter((c) => !s.blocked.includes(c.id)).map((c) => ({ ...c, label: nameOf(s, c.id), about: s.people[c.id]?.about, username: s.people[c.id]?.username ?? '', path: s.people[c.id]?.avatar_path ?? null })).filter((c) => c.label.toLowerCase().includes(q.toLowerCase()) || c.username.includes(q.toLowerCase().replace(/^@/, '') || '-')).sort((a, b) => Number(b.favorite) - Number(a.favorite) || a.label.localeCompare(b.label)), [s, q]); };
 
 export function NewChat() {
-  const [q, setQ] = useState(''), list = useContactList(q), me = useApp((s) => s.me)!, [mode, setMode] = useState<'' | 'add' | 'group'>(''), picker = typeof navigator !== 'undefined' && 'contacts' in navigator;
+  const [q, setQ] = useState(''), list = useContactList(q), me = useApp((s) => s.me)!, [mode, setMode] = useState<'' | 'add' | 'group'>(''), found = usePeople(q).filter((p) => !list.some((c) => c.id === p.id));
   if (mode === 'group') return <NewGroup onBack={() => setMode('')} />;
-  const sync = async () => {
-    const dial = countries('en').find((c) => c.iso === navigator.language.split('-')[1])?.dial ?? '';
-    const got = await (navigator as unknown as { contacts: { select: (p: string[], o: object) => Promise<{ name: string[]; tel: string[] }[]> } }).contacts.select(['name', 'tel'], { multiple: true }).catch(() => []);
-    const names = new Map(got.flatMap((g) => g.tel.map((x) => { const d = x.replace(/\D/g, ''); return [x.trim().startsWith('+') ? d : dial + d.replace(/^0+/, ''), g.name[0]] as const; }))); if (!names.size) return;
-    const hits = await attempt(rpc<{ id: string; phone: string }[]>('match_phones', { p_phones: [...names.keys()].slice(0, 200) })); if (!hits) return;
-    for (const h of hits) await attempt(rpc('save_contact', { p_id: h.id, p_name: names.get(h.phone) ?? null, p_phone: h.phone })); await attempt(loadContacts()); toast(hits.length ? `${hits.length} contacts added` : 'None of them are on NsApp yet');
-  };
-  return <><Head title={t('New chat')} onBack /><SearchBox auto value={q} set={setQ} placeholder={t('Search')} /><div className="min-h-0 flex-1 overflow-y-auto pb-6">
-    {!q && <><Row icon={<Round><UsersRound size={21} /></Round>} title={t('New group')} onClick={() => setMode('group')} /><Row icon={<Round><UserPlus size={21} /></Round>} title={t('New contact')} onClick={() => setMode('add')} />{picker && <Row icon={<Round><Book size={21} /></Round>} title="Find people from your contacts" sub="You choose which contacts to check" onClick={() => void sync()} />}<Row icon={<Round><Share2 size={20} /></Round>} title="Invite a friend" onClick={() => void share(`${location.origin}/u/${me.id}`, 'Chat with me on NsApp:')} /><Row icon={<Round><QrCode size={21} /></Round>} title="My QR code" onClick={() => go('/settings/qr')} /></>}
-    <Label>Contacts on NsApp</Label>{!q && <Person2 id={me.id} title={`${me.display_name} (${t('You')})`} sub="Message yourself" path={me.avatar_path} />}{list.map((c) => <Person2 key={c.id} id={c.id} title={c.label} sub={c.about ?? undefined} path={c.path} />)}{!list.length && q && <p className="px-5 py-3 text-sub">No contacts match “{q}”.</p>}</div>
+  return <><Head title={t('New chat')} onBack /><SearchBox auto value={q} set={setQ} placeholder={t('Search by username or name')} /><div className="min-h-0 flex-1 overflow-y-auto pb-6">
+    {!q && <><Row icon={<Round><UsersRound size={21} /></Round>} title={t('New group')} onClick={() => setMode('group')} /><Row icon={<Round><UserPlus size={21} /></Round>} title={t('New contact')} onClick={() => setMode('add')} /><Row icon={<Round><Share2 size={20} /></Round>} title="Invite a friend" onClick={() => void share(`${location.origin}/u/${me.id}`, 'Chat with me on NsApp:')} /><Row icon={<Round><QrCode size={21} /></Round>} title="My QR code" onClick={() => go('/settings/qr')} /></>}
+    {(!q || list.length > 0) && <Label>{t('My contacts')}</Label>}{!q && <Person2 id={me.id} title={`${me.display_name} (${t('You')})`} sub="Message yourself" path={me.avatar_path} />}{list.map((c) => <Person2 key={c.id} id={c.id} title={c.label} sub={c.about ?? undefined} path={c.path} />)}{found.length > 0 && <Label>{t('People on NsApp')}</Label>}{found.map((p) => <Person2 key={p.id} id={p.id} title={p.display_name} sub={`@${p.username}`} path={p.avatar_path} onClick={() => void attempt(rpc('save_contact', { p_id: p.id }).then(loadContacts)).then(() => openDirect(p.id))} />)}{!list.length && !found.length && q && <p className="px-5 py-3 text-sub">{q.trim().length < 2 ? 'Type at least 2 letters.' : `No one matches “${q}” yet.`}</p>}</div>
     {mode === 'add' && <AddContact onClose={() => setMode('')} />}</>;
 }
 const Round = ({ children }: { children: ReactNode }) => <span className="grid size-11 place-items-center rounded-full bg-tint text-accent">{children}</span>;
-const Person2 = ({ id, title, sub, path }: { id: string; title: string; sub?: string; path: string | null }) => <Row icon={<Avatar id={id} name={title} path={path} size={44} />} title={title} sub={sub && <span className="block truncate">{sub}</span>} onClick={() => void openDirect(id)} />;
+const Person2 = ({ id, title, sub, path, onClick }: { id: string; title: string; sub?: string; path: string | null; onClick?: () => void }) => <Row icon={<Avatar id={id} name={title} path={path} size={44} />} title={title} sub={sub && <span className="block truncate">{sub}</span>} onClick={onClick ?? (() => void openDirect(id))} />;
 
+/** People matching a username or name, looked up shortly after typing stops. */
+function usePeople(q: string) {
+  const [hits, setHits] = useState<{ q: string; ids: string[] }>({ q: '', ids: [] }), people = useApp((s) => s.people), blocked = useApp((s) => s.blocked), k = q.trim();
+  useEffect(() => {
+    if (k.length < 2) return; let live = true;
+    const i = setTimeout(() => void attempt(rpc<{ id: string }[]>('search_people', { p_q: k })).then((r) => { if (!live || !r) return; needPeople(r.map((x) => x.id)); setHits({ q: k, ids: r.map((x) => x.id) }); }), 300);
+    return () => { live = false; clearTimeout(i); };
+  }, [k]);
+  return k.length < 2 ? [] : hits.ids.map((id) => people[id]).filter((p) => p && !blocked.includes(p.id));
+}
 export function AddContact({ onClose }: { onClose: () => void }) {
-  const all = useMemo(() => countries(lang()), []), mine = useApp((s) => s.phone), [iso, setIso] = useState(() => all.filter((c) => mine.startsWith(c.dial)).sort((a, b) => b.dial.length - a.dial.length)[0]?.iso ?? 'IN'), [num, setNum] = useState(''), [name, setName] = useState(''), [busy, setBusy] = useState(false), [none, setNone] = useState(false), dial = all.find((c) => c.iso === iso)!.dial;
-  const save = async () => { setBusy(true); const phone = dial + num.replace(/\D/g, '').replace(/^0+/, ''), r = await attempt(rpc<{ id: string; display_name: string }[]>('match_phones', { p_phones: [phone] })); if (r?.[0]) { await attempt(rpc('save_contact', { p_id: r[0].id, p_name: name || null, p_phone: phone })); await attempt(loadContacts()); onClose(); void openDirect(r[0].id); } else if (r) setNone(true); setBusy(false); };
-  return <Modal title={t('New contact')} onClose={onClose}><form className="space-y-4 p-6 pt-2" onSubmit={(e) => { e.preventDefault(); void save(); }}><Field autoFocus label={t('Name')} value={name} max={60} onChange={setName} /><div className="flex items-end gap-3"><label className="shrink-0"><span className="text-[13.5px] font-medium text-accent">Country</span><select value={iso} onChange={(e) => { setIso(e.target.value); setNone(false); }} className="block h-[43px] w-28 border-b-2 border-line bg-panel">{all.map((c) => <option key={c.iso} value={c.iso}>{c.flag} +{c.dial} {c.name}</option>)}</select></label><div className="flex-1 [&_span:last-child]:hidden"><Field label={t('Phone number')} value={num} onChange={(v) => { setNum(v.replace(/[^\d ]/g, '')); setNone(false); }} type="tel" inputMode="tel" /></div></div>
-    {none && <div role="alert" className="rounded-xl bg-raised p-3 text-[14.5px]">{phoneFmt(dial + num)} is not on NsApp yet. <button type="button" className="font-semibold text-accent" onClick={() => void share(location.origin, 'Join me on NsApp:')}>Send an invite</button></div>}<div className="flex justify-end"><Btn type="submit" disabled={busy || num.replace(/\D/g, '').length < 6}>{busy ? <Spinner /> : t('Save')}</Btn></div></form></Modal>;
+  const [user, setUser] = useState(''), [name, setName] = useState(''), [busy, setBusy] = useState(false), [none, setNone] = useState(false);
+  const save = async () => { setBusy(true); const r = await attempt(rpc<{ id: string; username: string }[]>('search_people', { p_q: user })), hit = r?.find((x) => x.username === user); if (hit) { await attempt(rpc('save_contact', { p_id: hit.id, p_name: name || null })); await attempt(loadContacts()); onClose(); void openDirect(hit.id); } else if (r) setNone(true); setBusy(false); };
+  return <Modal title={t('New contact')} onClose={onClose}><form className="space-y-4 p-6 pt-2" onSubmit={(e) => { e.preventDefault(); void save(); }}><Field autoFocus label={t('Username')} value={user} onChange={(v) => { setUser(cleanUsername(v)); setNone(false); }} autoComplete="off" autoCapitalize="none" spellCheck={false} /><Field label={`${t('Name')} (optional)`} value={name} max={60} onChange={setName} autoComplete="off" />
+    {none && <div role="alert" className="rounded-xl bg-raised p-3 text-[14.5px]">@{user} was not found. <button type="button" className="font-semibold text-accent" onClick={() => void share(location.origin, 'Join me on NsApp:')}>Send an invite</button></div>}<div className="flex justify-end"><Btn type="submit" disabled={busy || user.length < 3}>{busy ? <Spinner /> : t('Save')}</Btn></div></form></Modal>;
 }
 
 export function Chooser({ selected, toggle, exclude = [], q }: { selected: string[]; toggle: (id: string) => void; exclude?: string[]; q: string }) {
   const list = useContactList(q).filter((c) => !exclude.includes(c.id));
-  return list.length ? list.map((c) => { const on = selected.includes(c.id); return <button key={c.id} type="button" role="checkbox" aria-checked={on} onClick={() => toggle(c.id)} className="flex w-full items-center gap-4 px-5 py-2 text-left hover:bg-hover"><span className="relative"><Avatar id={c.id} name={c.label} path={c.path} size={42} />{on && <Tick />}</span><span className="truncate">{c.label}</span></button>; }) : <p className="px-5 py-4 text-sub">{q ? 'No contacts match.' : 'No contacts to show. Add someone by phone number first.'}</p>;
+  return list.length ? list.map((c) => { const on = selected.includes(c.id); return <button key={c.id} type="button" role="checkbox" aria-checked={on} onClick={() => toggle(c.id)} className="flex w-full items-center gap-4 px-5 py-2 text-left hover:bg-hover"><span className="relative"><Avatar id={c.id} name={c.label} path={c.path} size={42} />{on && <Tick />}</span><span className="truncate">{c.label}</span></button>; }) : <p className="px-5 py-4 text-sub">{q ? 'No contacts match.' : 'No contacts to show. Add someone by username first.'}</p>;
 }
 const Tick = () => <i className="absolute -bottom-0.5 -right-0.5 grid size-5 animate-pop place-items-center rounded-full border-2 border-panel bg-brand text-onbrand"><Check size={12} strokeWidth={3.5} /></i>;
 export function People({ title, exclude, onClose, onDone, initial = [], allowEmpty }: { title: string; exclude?: string[]; onClose: () => void; onDone: (ids: string[]) => void; initial?: string[]; allowEmpty?: boolean }) {

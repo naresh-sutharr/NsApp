@@ -1,14 +1,15 @@
 // Backend + authorization tests. Needs `npm run stack` running.
-import { describe, test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
-import { friends, keys, sql, user, wait } from './helper.mjs';
+import { cleanup, email, friends, keys, newName, PASSWORD, sql, user, wait } from './helper.mjs';
 
 const conc = { concurrency: true };
 const no = (p, m) => assert.rejects(p, (e) => { assert.match(e.message, m); return true; });
 const conv = async (u, id) => (await u.rpc('get_conversations', { p_id: id }))[0];
 
+after(cleanup);
 describe('database', conc, () => {
   test('direct tables and server-only functions are closed to clients', async () => {
     const a = await user('A');
@@ -26,14 +27,22 @@ describe('database', conc, () => {
     assert.deepEqual(await sql(`select relname from pg_class c join pg_namespace n on n.oid = relnamespace where nspname = 'public' and relkind = 'r' and not relrowsecurity and relname <> 'local_migrations'`), []);
   });
 
-  test('wrong OTP is refused and attempts are capped', async () => {
-    const sb = createClient(keys.url, keys.anon, { auth: { persistSession: false } }); const phone = '+917011112222';
-    await sql(`delete from auth.local_otps where phone = '917011112222'`);
-    await sb.auth.signInWithOtp({ phone });
-    assert.ok((await sb.auth.signInWithOtp({ phone })).error, 'resend is throttled');
-    await sql(`update auth.local_otps set code = '424242' where phone = '917011112222'`);
-    for (let i = 0; i < 5; i++) assert.ok((await sb.auth.verifyOtp({ phone, token: '000000', type: 'sms' })).error);
-    assert.ok((await sb.auth.verifyOtp({ phone, token: '424242', type: 'sms' })).error, 'correct code after 5 failures is refused');
+  test('username sign-in: unique, capped guesses, rename, password change', async () => {
+    const client = () => createClient(keys.url, keys.anon, { auth: { persistSession: false } }), login = async (n, password) => (await client().auth.signInWithPassword({ email: email(n), password })).error?.code;
+    const [a, b] = await Promise.all([user('Kiran Search'), user('B')]);
+    assert.equal((await client().auth.signUp({ email: email(a.username), password: PASSWORD })).error.code, 'user_already_exists');
+    assert.equal((await client().auth.signUp({ email: email(newName()), password: '123' })).error.code, 'weak_password');
+    assert.equal(await login('t_nobody', PASSWORD), 'invalid_credentials');
+    assert.equal((await b.rpc('search_people', { p_q: `@${a.username.slice(0, 9)}` }))[0].id, a.id); assert.ok((await b.rpc('search_people', { p_q: 'kiran s' })).some((p) => p.id === a.id));
+    assert.deepEqual(await b.rpc('search_people', { p_q: 'k' }), []); assert.deepEqual(await b.rpc('search_people', { p_q: '%%' }), []);
+    await no(b.rpc('save_profile', { p_name: 'B', p_username: a.username }), /username_taken/); await no(b.rpc('save_profile', { p_name: 'B', p_username: '.b..' }), /bad_username/);
+    assert.equal(await login(b.username, PASSWORD), undefined, 'a failed rename leaves the login alone');
+    const old = b.username, next = newName(); await b.rpc('save_profile', { p_name: 'B', p_username: next }); assert.equal(await login(old, PASSWORD), 'invalid_credentials'); assert.equal(await login(next, PASSWORD), undefined);
+    assert.equal((await b.rpc('list_sessions')).length, 3);
+    const c = client(); await c.auth.setSession(b.session); assert.equal((await c.auth.updateUser({ password: 'new password 7' })).error, null); assert.equal((await b.rpc('list_sessions')).length, 1, 'other devices are signed out');
+    assert.equal(await login(next, PASSWORD), 'invalid_credentials'); assert.equal(await login(next, 'new password 7'), undefined);
+    for (let i = 0; i < 10; i++) assert.equal(await login(a.username, 'wrong one'), 'invalid_credentials');
+    assert.equal(await login(a.username, PASSWORD), 'over_request_rate_limit', 'right password is refused while locked');
   });
 
   test('messages: delivery, receipts, dedup, realtime, isolation', async () => {
@@ -70,13 +79,12 @@ describe('database', conc, () => {
     await b.rpc('save_prefs', { p: { read_receipts: false, last_seen_vis: 'contacts', about_vis: 'nobody' } });
     await b.rpc('mark_read', { p_conv: c, p_seq: m.seq });
     const peer = (await conv(a, c)).members.find((z) => z.id === b.id); assert.equal(peer.r, 0, 'read hidden'); assert.equal(peer.d, m.seq);
-    let p = (await a.rpc('get_profiles', { p_ids: [b.id] }))[0]; assert.equal(p.last_seen, null); assert.equal(p.online, false); assert.equal(p.about, null); assert.equal('phone' in p, false);
+    let p = (await a.rpc('get_profiles', { p_ids: [b.id] }))[0]; assert.equal(p.last_seen, null); assert.equal(p.online, false); assert.equal(p.about, null);
     await b.rpc('save_contact', { p_id: a.id }); p = (await a.rpc('get_profiles', { p_ids: [b.id] }))[0]; assert.ok(p.last_seen);
     await b.rpc('set_block', { p_id: a.id, p_on: true }); await a.send(c, 'after block');
     assert.equal((await b.rpc('get_messages', { p_conv: c })).length, 1, 'blocked message never arrives'); await no(b.send(c, 'x'), /you_blocked/);
     p = (await a.rpc('get_profiles', { p_ids: [b.id] }))[0]; assert.equal(p.last_seen, null);
-    assert.equal((await a.rpc('match_phones', { p_phones: [`+${b.phone}`, '+15550001111'] })).length, 1);
-    await no(a.rpc('match_phones', { p_phones: Array(201).fill('1') }), /too_many/);
+    assert.deepEqual(await a.rpc('search_people', { p_q: b.username }), [], 'people who blocked you cannot be found');
   });
 
   test('media: private, by reference, view once, no stealing', async () => {
@@ -146,7 +154,7 @@ describe('database', conc, () => {
 
   test('sessions, two-step PIN, suspension, account deletion', async () => {
     const [a, b, s] = await Promise.all([user('A'), user('B'), user('Staff')]); await a.rpc('set_pin', { p_pin: '135790' }); await a.rpc('get_conversations');
-    const a2 = await user('A', { phone: a.phone, profile: false }); assert.equal((await a2.rpc('bootstrap')).pin_required, true); await no(a2.rpc('get_conversations'), /pin_required/); await no(a2.rpc('remove_pin'), /pin_required/);
+    const a2 = await user('A', { username: a.username, profile: false }); assert.equal((await a2.rpc('bootstrap')).pin_required, true); await no(a2.rpc('get_conversations'), /pin_required/); await no(a2.rpc('remove_pin'), /pin_required/);
     assert.equal(await a2.rpc('verify_pin', { p_pin: '000000' }), 'wrong'); assert.equal(await a2.rpc('verify_pin', { p_pin: '135790' }), 'ok'); await a2.rpc('get_conversations');
     const other = (await a.rpc('list_sessions')).find((z) => !z.current); await a.rpc('revoke_session', { p_id: other.id }); await no(a2.rpc('get_conversations'), /session_revoked/);
     await sql('insert into admins values ($1)', [s.id]); await b.rpc('report', { p_user: a.id, p_reason: 'spam' }); assert.ok((await s.rpc('admin_reports')).some((r) => r.reported_id === a.id)); await s.rpc('admin_suspend', { p_user: a.id, p_on: true }); await no(a.rpc('get_conversations'), /suspended/);

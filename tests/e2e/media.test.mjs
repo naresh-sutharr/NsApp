@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import sharp from 'sharp';
-import { befriend, bubble, launch, openChat, signIn, shot } from './kit.mjs';
+import { befriend, bubble, cleanup, launch, openChat, signIn, shot } from './kit.mjs';
 let browser, a, b;
 before(async () => { browser = await launch(); [a, b] = await Promise.all([signIn(browser, 'Meera'), signIn(browser, 'Nikhil', { dark: true })]); await befriend(a, b); await openChat(a, b); });
-after(async () => { await browser?.close(); });
+after(async () => { await browser?.close(); await cleanup(); });
 const attach = async (item, file) => { await a.page.getByRole('button', { name: 'Attach' }).click(); const [c] = await Promise.all([a.page.waitForEvent('filechooser'), a.page.getByRole('menuitem', { name: item }).click()]); await c.setFiles(file); };
 const kind = (p, k) => p.page.locator(`[data-kind="${k}"]`).last();
 test('photo with caption is compressed, delivered and opens full screen', async () => {
