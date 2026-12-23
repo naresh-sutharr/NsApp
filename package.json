@@ -1,0 +1,27 @@
+{
+  "name": "nsapp",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "stack": "node tools/local/stack.mjs",
+    "stack:reset": "node tools/local/stack.mjs --reset",
+    "dev": "npm run dev -w @nsapp/web",
+    "build": "npm run build -w @nsapp/web",
+    "start": "npm run start -w @nsapp/web",
+    "lint": "npm run lint -w @nsapp/web",
+    "typecheck": "npm run typecheck -w @nsapp/web",
+    "test:db": "node --test --test-force-exit tests/db.test.mjs",
+    "test:e2e": "node tests/e2e/run.mjs"
+  },
+  "devDependencies": {
+    "@supabase/supabase-js": "^2.121.0",
+    "pg": "^8.23.1",
+    "playwright-core": "^1.66.1",
+    "sharp": "^0.35.6",
+    "ws": "^8.23.4"
+  }
+}

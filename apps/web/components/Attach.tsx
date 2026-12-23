@@ -1,0 +1,44 @@
+'use client';
+import { ChevronLeft, ChevronRight, Download, FileText, Plus, Send, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { bytes, when } from '@/lib/format';
+import { t } from '@/lib/i18n';
+import { kindOf, MAX_BYTES, signedUrl, useMediaUrl } from '@/lib/media';
+import { attempt, nameOf, send, toast, useApp } from '@/lib/store';
+import { rpc } from '@/lib/supabase';
+import type { Media, Msg } from '@/lib/types';
+import { download } from './Bubble';
+import { Btn, cx, Field, IconBtn, Modal, Spinner, Toggle } from './ui';
+
+export function AttachPreview({ files: initial, convs, asDoc, reply, onClose }: { files: File[]; convs: string[]; asDoc?: boolean; reply?: Msg['reply']; onClose: (sent: boolean) => void }) {
+  const [files, setFiles] = useState(() => { const ok = initial.filter((f) => f.size > 0 && f.size <= MAX_BYTES).slice(0, 30); if (ok.length < initial.length) setTimeout(() => toast(t('Files can be up to 50 MB.'))); return ok; }), [i, setI] = useState(0), [caps, setCaps] = useState<Record<number, string>>({}), [once, setOnce] = useState(false);
+  const urls = useMemo(() => files.map((f) => URL.createObjectURL(f)), [files]), kinds = files.map((f) => (asDoc ? 'document' : kindOf(f))), k = kinds[i], f = files[i], can = files.length === 1 && (k === 'image' || k === 'video');
+  useEffect(() => { if (!files.length) onClose(false); }, [files.length, onClose]);
+  if (!f) return null;
+  const go = async () => { for (const c of convs) for (const [n, file] of files.entries()) await send(c, { kind: kinds[n], file, body: (caps[n] ?? '').trim(), media: { mime: file.type, size: file.size, name: file.name }, once: can && once, reply: n === 0 ? reply : undefined }); onClose(true); };
+  return <Modal full onClose={() => onClose(false)}><header className="flex items-center gap-1 p-2"><IconBtn label={t('Cancel')} onClick={() => onClose(false)}><X /></IconBtn><span className="flex-1 truncate px-1 text-[15px]">{f.name} · {bytes(f.size)}</span><IconBtn label="Remove this file" onClick={() => { setFiles(files.filter((_, n) => n !== i)); setCaps({}); setI(Math.max(0, i - 1)); }}><Trash2 size={20} /></IconBtn></header>
+    <div className="grid min-h-0 flex-1 place-items-center bg-bg p-4">{k === 'image' || k === 'gif' ? <img src={urls[i]} alt="" className="max-h-full max-w-full object-contain" /> : k === 'video' ? <video src={urls[i]} controls className="max-h-full max-w-full" /> : k === 'audio' ? <audio src={urls[i]} controls /> : <div className="grid justify-items-center gap-3"><FileText size={72} className="text-accent" /><p className="max-w-80 break-all text-center">{f.name}</p></div>}</div>
+    <footer className="safe-b space-y-2 p-3">{can && <label className="mx-auto flex max-w-2xl items-center gap-3 text-[14.5px]"><Toggle on={once} set={setOnce} label="View once" /><span>View once. It cannot be opened again or forwarded.</span></label>}
+      <div className="mx-auto flex max-w-2xl items-center gap-2"><input value={caps[i] ?? ''} onChange={(e) => setCaps({ ...caps, [i]: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && void go()} maxLength={1000} placeholder="Add a caption" aria-label="Caption" className="h-12 min-w-0 flex-1 rounded-full bg-raised px-5" /><button type="button" aria-label={t('Send')} onClick={() => void go()} className="grid size-12 shrink-0 place-items-center rounded-full bg-brand text-onbrand"><Send size={21} /></button></div>
+      <div className="hide-bar flex justify-center gap-2 overflow-x-auto">{files.map((x, n) => <button key={n} type="button" aria-label={x.name} onClick={() => setI(n)} className={cx('grid size-13 shrink-0 place-items-center overflow-hidden rounded-lg border-2 bg-raised', n === i ? 'border-brand' : 'border-transparent')}>{kinds[n] === 'image' || kinds[n] === 'gif' ? <img src={urls[n]} alt="" className="size-full object-cover" /> : <FileText size={20} />}</button>)}<label className="grid size-13 shrink-0 cursor-pointer place-items-center rounded-lg bg-raised text-sub" title="Add more files"><Plus /><span className="sr-only">Add more files</span><input type="file" multiple className="sr-only" onChange={(e) => setFiles([...files, ...[...(e.target.files ?? [])].filter((x) => x.size <= MAX_BYTES)].slice(0, 30))} /></label></div></footer></Modal>;
+}
+
+export function Viewer({ msg, list, onClose }: { msg: Msg; list: Msg[]; onClose: () => void }) {
+  const [id, setId] = useState(msg.id), i = list.findIndex((m) => m.id === id), m = list[i] ?? msg, s = useApp(), move = (d: number) => { const n = list[i + d]; if (n) setId(n.id); };
+  return <Modal full onClose={onClose}><div className="flex h-full flex-col bg-black text-white" onKeyDown={(e) => { if (e.key === 'ArrowLeft') move(-1); if (e.key === 'ArrowRight') move(1); }}><header className="flex items-center gap-2 p-2 [&_button]:text-white [&_button:hover]:bg-white/15"><IconBtn autoFocus label={t('Close')} onClick={onClose}><X /></IconBtn><div className="min-w-0 flex-1"><p className="truncate font-medium">{nameOf(s, m.sender_id)}</p><p className="text-[13px] text-white/70">{when(m.created_at)}</p></div>{m.media?.path && <IconBtn label="Download" onClick={() => void download(m.media!)}><Download /></IconBtn>}</header>
+    <div className="relative grid min-h-0 flex-1 place-items-center"><Big key={m.id} media={m.media!} video={m.kind === 'video'} local={m.localUrl} />{i > 0 && <button type="button" aria-label="Previous" onClick={() => move(-1)} className="absolute left-3 grid size-11 place-items-center rounded-full bg-white/15"><ChevronLeft /></button>}{i >= 0 && i < list.length - 1 && <button type="button" aria-label="Next" onClick={() => move(1)} className="absolute right-3 grid size-11 place-items-center rounded-full bg-white/15"><ChevronRight /></button>}</div>{m.body && <p className="safe-b max-h-32 overflow-y-auto p-4 text-center">{m.body}</p>}</div></Modal>;
+}
+function Big({ media, video, local }: { media: Media; video?: boolean; local?: string }) {
+  const { url: u, error } = useMediaUrl(media.path, video ? 'stream' : 'blob', !local), url = local ?? u;
+  return error ? <p>This file could not be loaded.</p> : !url ? <Spinner /> : video ? <video src={url} controls autoPlay playsInline className="max-h-full max-w-full" /> : <img src={url} alt="" className="absolute inset-0 m-auto max-h-full max-w-full animate-fade object-contain" />;
+}
+export function OnceViewer({ msg, onClose }: { msg: Msg; onClose: () => void }) {
+  const [url, setUrl] = useState<string>();
+  useEffect(() => { let on = true; void attempt((async () => { const media = await rpc<Media>('open_view_once', { p_id: msg.id }), r = await fetch(await signedUrl(media.path!)); return URL.createObjectURL(await r.blob()); })()).then((u) => { if (on) { if (u) setUrl(u); else onClose(); } }); return () => { on = false; }; }, [msg.id, onClose]);
+  return <Modal full onClose={onClose}><div className="grid h-full grid-rows-[auto_1fr] bg-black text-white" onContextMenu={(e) => e.preventDefault()}><header className="flex items-center gap-2 p-2"><IconBtn autoFocus label={t('Close')} onClick={onClose} className="!text-white hover:!bg-white/15"><X /></IconBtn>View once</header><div className="relative grid min-h-0 place-items-center">{!url ? <Spinner /> : msg.kind === 'video' ? <video src={url} controls autoPlay controlsList="nodownload" disablePictureInPicture className="max-h-full max-w-full" /> : <img src={url} alt="View once photo" draggable={false} className="absolute inset-0 m-auto max-h-full max-w-full object-contain" />}</div></div></Modal>;
+}
+export function PollMaker({ onClose, onSend }: { onClose: () => void; onSend: (m: { question: string; options: string[]; multi: boolean }) => void }) {
+  const [q, setQ] = useState(''), [o, setO] = useState(['', '']), [multi, setMulti] = useState(false), ok = o.map((x) => x.trim()).filter(Boolean), valid = q.trim() && ok.length >= 2 && new Set(ok).size === ok.length;
+  const change = (i: number, v: string) => { const n = o.map((x, k) => (k === i ? v : x)); if (n[n.length - 1] && n.length < 12) n.push(''); setO(n); };
+  return <Modal wide title="Create poll" onClose={onClose}><div className="space-y-3 overflow-y-auto px-6 pb-3"><Field autoFocus label="Question" max={200} value={q} onChange={setQ} />{o.map((x, i) => <input key={i} value={x} maxLength={100} onChange={(e) => change(i, e.target.value)} placeholder={`Option ${i + 1}`} aria-label={`Option ${i + 1}`} className="w-full border-b border-line bg-transparent py-2.5 focus:border-accent" />)}<label className="flex items-center justify-between py-2">Allow multiple answers<Toggle on={multi} set={setMulti} label="Allow multiple answers" /></label></div><footer className="flex justify-end p-4 pt-1"><Btn disabled={!valid} onClick={() => onSend({ question: q.trim(), options: ok, multi })}>{t('Send')}</Btn></footer></Modal>;
+}
